@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.UUID;
 
 /** Synchronous Java client for the VaultSens API. Responses retain the API's JSON envelope. */
@@ -151,6 +152,95 @@ public final class VaultSensClient {
     }
 
     public JsonNode getMetrics() { return request("GET", API + "/metrics", null, null); }
+
+    // ---- Imports (migrate from S3-compatible storage or Cloudinary) ----
+
+    /**
+     * Start importing files into VaultSens. The API tests the credentials first.
+     *
+     * <p>S3-compatible: {@code source = Map.of("type", "s3", "bucket", "...", "region", "...", "endpoint", "...")},
+     * {@code credentials = Map.of("accessKeyId", "...", "secretAccessKey", "...")}.
+     * Cloudinary: {@code source = Map.of("type", "cloudinary", "cloudName", "...")},
+     * {@code credentials = Map.of("apiKey", "...", "apiSecret", "...")}.
+     * Options (may be null): {@code compression} (default "none"), {@code preserveFolders} (default true), {@code targetFolderId}.
+     * Only one import per workspace can be active; otherwise a {@code CONFLICT} error is thrown.
+     */
+    public JsonNode createImport(Map<String, ?> source, Map<String, String> credentials, Map<String, ?> options) {
+        ObjectNode body = JSON.createObjectNode();
+        body.set("source", JSON.valueToTree(Objects.requireNonNull(source, "source")));
+        body.set("credentials", JSON.valueToTree(Objects.requireNonNull(credentials, "credentials")));
+        if (options != null) body.set("options", JSON.valueToTree(options));
+        return request("POST", API + "/imports", jsonBody(body), "application/json");
+    }
+
+    public JsonNode createImport(Map<String, ?> source, Map<String, String> credentials) {
+        return createImport(source, credentials, null);
+    }
+
+    public JsonNode listImports() { return request("GET", API + "/imports", null, null); }
+
+    public JsonNode getImport(String importId) {
+        return request("GET", API + "/imports/" + segment(importId), null, null);
+    }
+
+    /** Cancel a queued, running or paused import. Its stored source credentials are deleted. */
+    public JsonNode cancelImport(String importId) {
+        return request("POST", API + "/imports/" + segment(importId) + "/cancel", null, null);
+    }
+
+    /** Resume a paused import, e.g. after upgrading the plan whose limit paused it. */
+    public JsonNode resumeImport(String importId) {
+        return request("POST", API + "/imports/" + segment(importId) + "/resume", null, null);
+    }
+
+    /** Per-file results. {@code status} may be null, "pending", "imported" or "failed"; page/limit may be null. */
+    public JsonNode listImportItems(String importId, String status, Integer page, Integer limit) {
+        StringBuilder path = new StringBuilder(API + "/imports/" + segment(importId) + "/items");
+        char sep = '?';
+        if (status != null) { path.append(sep).append("status=").append(encode(status)); sep = '&'; }
+        if (page != null) { path.append(sep).append("page=").append(page); sep = '&'; }
+        if (limit != null) { path.append(sep).append("limit=").append(limit); }
+        return request("GET", path.toString(), null, null);
+    }
+
+    /** Old URL to new URL for every imported file: {@code data[] = {sourceId, oldUrls[], newUrl, fileId}}. */
+    public JsonNode getImportMapping(String importId) {
+        return request("GET", API + "/imports/" + segment(importId) + "/mapping?format=json", null, null);
+    }
+
+    /** The same mapping as CSV text (source_id,old_url,new_url,file_id), one row per old URL. */
+    public String getImportMappingCsv(String importId) {
+        return request("GET", API + "/imports/" + segment(importId) + "/mapping", null, null).asText();
+    }
+
+    /** Poll every 2 seconds until the import stops running and return the final job. */
+    public JsonNode waitForImport(String importId) {
+        return waitForImport(importId, Duration.ofSeconds(2), null, null);
+    }
+
+    /**
+     * Poll until the import is completed, failed, cancelled or paused, and return the job ({@code data}).
+     *
+     * @param timeout    null for no limit; otherwise a TIMEOUT error is thrown when exceeded
+     * @param onProgress optional, receives the job after every poll
+     */
+    public JsonNode waitForImport(String importId, Duration interval, Duration timeout, Consumer<JsonNode> onProgress) {
+        long started = System.nanoTime();
+        while (true) {
+            JsonNode job = getImport(importId).path("data");
+            if (onProgress != null) onProgress.accept(job);
+            String status = job.path("status").asText();
+            if (!status.equals("queued") && !status.equals("running")) return job;
+            if (timeout != null && System.nanoTime() - started > timeout.toNanos()) {
+                throw new VaultSensException("Import " + importId + " is still " + status + " after " + timeout, 408, (JsonNode) null);
+            }
+            try { Thread.sleep(Objects.requireNonNull(interval, "interval").toMillis()); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new VaultSensException("Interrupted while waiting for import", 0, e);
+            }
+        }
+    }
 
     public String buildFileUrl(String fileId) { return buildFileUrl(fileId, Map.of()); }
 

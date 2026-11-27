@@ -94,6 +94,57 @@ client.deleteFolder("folder-id");
 client.getMetrics();
 ```
 
+## Imports (migrate from S3 or Cloudinary)
+
+Copy existing files into VaultSens from any S3-compatible bucket (AWS S3, Cloudflare R2, Backblaze B2,
+Supabase Storage, MinIO) or from Cloudinary. VaultSens copies the files in the background.
+
+- The source credentials are tested before the import starts, so a wrong key or bucket fails immediately.
+- Files go through the same type checks and plan limits as uploads. Originals are kept (`compression: none`).
+- The folder structure is recreated. Re-running an import skips files that were already imported and are unchanged.
+- Credentials are encrypted at rest and deleted when the import finishes, fails or is cancelled.
+- If a plan limit is reached the import is `paused` (see `reason`); resume it after upgrading.
+- Use a read-only key for the source. Only one import per workspace can be active (`CONFLICT` otherwise).
+- Requires the `imports.manage` workspace permission (API keys have it).
+
+```java
+import java.time.Duration;
+import java.util.Map;
+
+var job = client.createImport(
+        Map.of("type", "s3", "bucket", "my-uploads", "region", "eu-west-1", "prefix", "images/"),
+        Map.of("accessKeyId", System.getenv("AWS_ACCESS_KEY_ID"), "secretAccessKey", System.getenv("AWS_SECRET_ACCESS_KEY")))
+    .path("data");
+String importId = job.path("id").asText();
+
+var done = client.waitForImport(importId, Duration.ofSeconds(2), null, j ->
+        System.out.println(j.path("counters").path("imported").asInt() + "/" + j.path("counters").path("discovered").asInt() + " imported"));
+if (done.path("status").asText().equals("paused")) {
+    // e.g. reason.code == STORAGE_LIMIT; upgrade, then client.resumeImport(importId);
+}
+
+var failed = client.listImportItems(importId, "failed", null, null).path("data").path("items");
+
+// Old URL -> new URL, to update the URLs stored in your database
+for (var row : client.getImportMapping(importId).path("data")) {
+    for (var oldUrl : row.path("oldUrls")) {
+        // UPDATE products SET image_url = row.newUrl WHERE image_url = oldUrl
+    }
+}
+
+// Cloudinary
+client.createImport(Map.of("type", "cloudinary", "cloudName", "my-cloud"), Map.of("apiKey", "...", "apiSecret", "..."));
+```
+
+Other sources use `endpoint`:
+Cloudflare R2 `https://<account-id>.r2.cloudflarestorage.com` (region `auto`),
+Backblaze B2 `https://s3.<region>.backblazeb2.com`,
+Supabase Storage `https://<project-ref>.supabase.co/storage/v1/s3`.
+If your app served the files from a CDN or custom domain, add `publicBaseUrl` so those URLs are in the mapping too.
+
+Methods: `createImport`, `getImport`, `listImports`, `waitForImport(id[, interval, timeout, onProgress])`,
+`cancelImport`, `resumeImport`, `listImportItems(id, status, page, limit)`, `getImportMapping`, `getImportMappingCsv`.
+
 ## Image URLs
 
 ```java
@@ -121,7 +172,7 @@ try {
 }
 ```
 
-Error codes follow the other VaultSens SDKs, including `FILE_TOO_LARGE`, `STORAGE_LIMIT`, `MIME_TYPE_NOT_ALLOWED`, `UNAUTHORIZED`, `NOT_FOUND`, and `TIMEOUT`. Network failures have status `0` and code `UNKNOWN`.
+Error codes follow the other VaultSens SDKs, including `FILE_TOO_LARGE`, `STORAGE_LIMIT`, `MIME_TYPE_NOT_ALLOWED`, `UNAUTHORIZED`, `NOT_FOUND`, `CONFLICT` (e.g. another import is already in progress), and `TIMEOUT`. Network failures have status `0` and code `UNKNOWN`.
 
 ## Build and test
 

@@ -42,6 +42,7 @@ public final class VaultSensException extends RuntimeException {
         if (status == 400 && m.contains("otp")) return "INVALID_OTP";
         if (status == 401) return "UNAUTHORIZED";
         if (status == 404) return "NOT_FOUND";
+        if (status == 409) return "CONFLICT";
         if (status == 408) return "TIMEOUT";
         return "UNKNOWN";
     }
