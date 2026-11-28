@@ -6,8 +6,10 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.net.URLConnection;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -27,6 +29,10 @@ import java.util.UUID;
 public final class VaultSensClient {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String API = "/api/v1";
+    /** Files larger than this are uploaded in parts automatically (the single-request limit is 50 MB). */
+    public static final long CHUNKED_UPLOAD_THRESHOLD = 45L * 1024 * 1024;
+    /** Time allowed for one part (16 MB) or for joining the parts. */
+    private static final Duration PART_TIMEOUT = Duration.ofSeconds(120);
     private final String baseUrl;
     private final HttpClient http;
     private String apiKey;
@@ -71,11 +77,107 @@ public final class VaultSensClient {
 
     public JsonNode uploadFile(Path file) { return uploadFile(file, new UploadOptions()); }
 
+    /**
+     * Upload one file. Files over 45 MB are sent in parts automatically, so files up to your plan's limit work.
+     * Set {@link UploadOptions#onProgress} to follow large uploads.
+     */
     public JsonNode uploadFile(Path file, UploadOptions options) {
+        if (sizeOf(file) > CHUNKED_UPLOAD_THRESHOLD) return uploadLargeFile(file, options);
         Multipart form = new Multipart();
         form.file("file", file, options);
         form.fields(options, true);
         return request("POST", API + "/files/upload", form.body(), form.contentType());
+    }
+
+    /**
+     * Upload a file in parts (any size up to your plan's limit). Each part is retried up to 3 times on
+     * network or server errors. If the upload fails, its parts are deleted on the server.
+     */
+    public JsonNode uploadLargeFile(Path file, UploadOptions options) {
+        Objects.requireNonNull(options, "options");
+        long size = sizeOf(file);
+        String filename = options.filename == null ? file.getFileName().toString() : options.filename;
+        int dot = filename.lastIndexOf('.');
+        String ext = dot >= 0 ? filename.substring(dot) : "";
+        // Same rule as single uploads: a custom name without an extension keeps the original one.
+        String finalName = options.name == null ? filename : (options.name.contains(".") ? options.name : options.name + ext);
+        String mime = options.mimeType != null ? options.mimeType : detectMimeType(file, filename);
+        JsonNode session = startUpload(finalName, size, mime, options.folderId, options.compression).path("data");
+        String uploadId = session.path("id").asText();
+        int totalParts = session.path("totalParts").asInt();
+        int partSize = session.path("partSize").asInt();
+        try (RandomAccessFile in = new RandomAccessFile(file.toFile(), "r")) {
+            long uploaded = 0;
+            for (int n = 1; n <= totalParts; n++) {
+                byte[] data = new byte[(int) Math.min(partSize, size - uploaded)];
+                in.readFully(data);
+                for (int attempt = 1; ; attempt++) {
+                    try {
+                        uploadPart(uploadId, n, data);
+                        break;
+                    } catch (VaultSensException e) {
+                        int status = e.getStatus();
+                        boolean retryable = status == 0 || status == 408 || status == 429 || status >= 500;
+                        if (attempt >= 3 || !retryable) throw e;
+                        delay();
+                    }
+                }
+                uploaded += data.length;
+                if (options.onProgress != null) options.onProgress.onProgress(uploaded, size);
+            }
+            return completeUpload(uploadId);
+        } catch (IOException | RuntimeException e) {
+            try { abortUpload(uploadId); } catch (RuntimeException ignored) { /* best effort */ }
+            if (e instanceof IOException io) throw new UncheckedIOException(io);
+            throw (RuntimeException) e;
+        }
+    }
+
+    /** Low-level chunked upload: start a session. Most apps should use uploadFile. */
+    public JsonNode startUpload(String filename, long size, String mimeType, String folderId, String compression) {
+        ObjectNode body = JSON.createObjectNode().put("filename", filename).put("size", size);
+        if (mimeType != null) body.put("mimeType", mimeType);
+        if (folderId != null) body.put("folderId", folderId);
+        if (compression != null) body.put("compression", compression);
+        return request("POST", API + "/uploads", jsonBody(body), "application/json");
+    }
+
+    /** Send part {@code partNumber} (1-based). Every part is {@code partSize} bytes except the last. */
+    public JsonNode uploadPart(String uploadId, int partNumber, byte[] data) {
+        return request("PUT", API + "/uploads/" + segment(uploadId) + "/parts/" + partNumber,
+                HttpRequest.BodyPublishers.ofByteArray(data), "application/octet-stream", PART_TIMEOUT);
+    }
+
+    /** Status of a chunked upload, including {@code receivedParts} (to resume after an interruption). */
+    public JsonNode getUpload(String uploadId) {
+        return request("GET", API + "/uploads/" + segment(uploadId), null, null);
+    }
+
+    /** Join the parts and store the file. Safe to retry; returns the same file record as uploadFile. */
+    public JsonNode completeUpload(String uploadId) {
+        return request("POST", API + "/uploads/" + segment(uploadId) + "/complete", null, null, PART_TIMEOUT);
+    }
+
+    /** Cancel a chunked upload and delete its parts. */
+    public JsonNode abortUpload(String uploadId) {
+        return request("DELETE", API + "/uploads/" + segment(uploadId), null, null);
+    }
+
+    private static long sizeOf(Path file) {
+        try { return Files.size(Objects.requireNonNull(file, "file")); }
+        catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    /**
+     * The OS lookup returns null on many Linux servers (no mime database); fall back to the file name so
+     * images and PDFs aren't sent as application/octet-stream, which the API rejects as a type mismatch.
+     */
+    private static String detectMimeType(Path path, String filename) {
+        String mime = null;
+        try { mime = Files.probeContentType(path); }
+        catch (IOException ignored) { /* fall back below */ }
+        if (mime == null) mime = URLConnection.guessContentTypeFromName(filename);
+        return mime == null ? "application/octet-stream" : mime;
     }
 
     public JsonNode uploadFiles(List<Path> files) { return uploadFiles(files, new UploadOptions()); }
@@ -170,11 +272,15 @@ public final class VaultSensClient {
     }
 
     private JsonNode request(String method, String path, HttpRequest.BodyPublisher body, String contentType) {
+        return request(method, path, body, contentType, timeout);
+    }
+
+    private JsonNode request(String method, String path, HttpRequest.BodyPublisher body, String contentType, Duration requestTimeout) {
         if (apiKey == null || apiKey.isBlank() || apiSecret == null || apiSecret.isBlank()) {
             throw new VaultSensException("API key and secret are required", 401, (JsonNode) null);
         }
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                .timeout(timeout)
+                .timeout(requestTimeout.compareTo(timeout) > 0 ? requestTimeout : timeout)
                 .header("x-api-key", apiKey)
                 .header("x-api-secret", apiSecret)
                 .header("Accept", "application/json");
@@ -245,12 +351,21 @@ public final class VaultSensClient {
         private String folderId;
         private String filename;
         private String mimeType;
+        private ProgressListener onProgress;
 
         public UploadOptions name(String value) { name = value; return this; }
+        /** Called as a large file uploads in parts. */
+        public UploadOptions onProgress(ProgressListener value) { onProgress = value; return this; }
         public UploadOptions compression(String value) { compression = value; return this; }
         public UploadOptions folderId(String value) { folderId = value; return this; }
         public UploadOptions filename(String value) { filename = value; return this; }
         public UploadOptions mimeType(String value) { mimeType = value; return this; }
+    }
+
+    /** Progress of a chunked upload. */
+    @FunctionalInterface
+    public interface ProgressListener {
+        void onProgress(long uploadedBytes, long totalBytes);
     }
 
     public record FileUpload(Path path, String filename, String mimeType) {
@@ -268,12 +383,7 @@ public final class VaultSensClient {
             Objects.requireNonNull(options, "options");
             if (!Files.isRegularFile(path)) throw new IllegalArgumentException("Not a regular file: " + path);
             String filename = options.filename == null ? path.getFileName().toString() : options.filename;
-            String mime = options.mimeType;
-            if (mime == null) {
-                try { mime = Files.probeContentType(path); }
-                catch (IOException ignored) { /* Use the generic binary type. */ }
-            }
-            if (mime == null) mime = "application/octet-stream";
+            String mime = options.mimeType != null ? options.mimeType : detectMimeType(path, filename);
             String header = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field
                     + "\"; filename=\"" + quoted(filename) + "\"\r\nContent-Type: " + safeHeader(mime) + "\r\n\r\n";
             parts.add(bytes(header));

@@ -83,6 +83,22 @@ client.deleteFile("file-id");
 
 For single uploads, `filename` and `mimeType` override the multipart filename and content type. Otherwise the filename comes from the path and the MIME type from the operating system, falling back to `application/octet-stream`. Batch uploads accept 1–20 paths. Use `uploadFilesWithMetadata` when individual files need filename or MIME overrides. `folderId` applies to new uploads; updates keep the file in its existing folder.
 
+### Large files
+
+Files over 45 MB (`VaultSensClient.CHUNKED_UPLOAD_THRESHOLD`) are uploaded in parts automatically, so files
+up to your plan's limit work (for example 200 MB on Business) without any change to your code. Memory use
+stays at one 16 MB part at a time. Set `onProgress` to follow the upload:
+
+```java
+client.uploadFile(Path.of("launch.mp4"), new VaultSensClient.UploadOptions()
+        .onProgress((uploaded, total) -> System.out.println(uploaded * 100 / total + "%")));
+```
+
+Each part is retried up to 3 times on network or server errors. If the upload fails, its parts are deleted
+on the server. For custom flows the low-level calls are available: `startUpload(filename, size, mimeType, folderId, compression)`,
+`uploadPart(uploadId, partNumber, bytes)`, `getUpload(uploadId)` (shows `receivedParts`),
+`completeUpload(uploadId)` and `abortUpload(uploadId)`.
+
 ## Folders and metrics
 
 ```java
