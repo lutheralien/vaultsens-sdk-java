@@ -4,20 +4,20 @@ Java 17+ client for VaultSens. It supports API key authentication, file uploads,
 
 ## Install
 
-Version `0.1.0` is available from Maven Central. Add it to a Maven project:
+Version `0.1.1` is available from Maven Central. Add it to a Maven project:
 
 ```xml
 <dependency>
   <groupId>io.github.lutheralien</groupId>
   <artifactId>vaultsens-sdk</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
 </dependency>
 ```
 
 For Gradle:
 
 ```gradle
-implementation 'io.github.lutheralien:vaultsens-sdk:0.1.0'
+implementation 'io.github.lutheralien:vaultsens-sdk:0.1.1'
 ```
 
 The only runtime dependency is Jackson Databind. The client uses the JDK HTTP client.
