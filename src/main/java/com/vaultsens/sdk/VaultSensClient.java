@@ -102,7 +102,7 @@ public final class VaultSensClient {
         // Same rule as single uploads: a custom name without an extension keeps the original one.
         String finalName = options.name == null ? filename : (options.name.contains(".") ? options.name : options.name + ext);
         String mime = options.mimeType != null ? options.mimeType : detectMimeType(file, filename);
-        JsonNode session = startUpload(finalName, size, mime, options.folderId, options.compression).path("data");
+        JsonNode session = startUpload(finalName, size, mime, options.folderId, options.compression, options.visibility).path("data");
         String uploadId = session.path("id").asText();
         int totalParts = session.path("totalParts").asInt();
         int partSize = session.path("partSize").asInt();
@@ -135,10 +135,15 @@ public final class VaultSensClient {
 
     /** Low-level chunked upload: start a session. Most apps should use uploadFile. */
     public JsonNode startUpload(String filename, long size, String mimeType, String folderId, String compression) {
+        return startUpload(filename, size, mimeType, folderId, compression, "public");
+    }
+
+    public JsonNode startUpload(String filename, long size, String mimeType, String folderId, String compression, String visibility) {
         ObjectNode body = JSON.createObjectNode().put("filename", filename).put("size", size);
         if (mimeType != null) body.put("mimeType", mimeType);
         if (folderId != null) body.put("folderId", folderId);
         if (compression != null) body.put("compression", compression);
+        body.put("visibility", visibility);
         return request("POST", API + "/uploads", jsonBody(body), "application/json");
     }
 
@@ -216,6 +221,32 @@ public final class VaultSensClient {
 
     public JsonNode getFileMetadata(String fileId) {
         return request("GET", API + "/files/metadata/" + segment(fileId), null, null);
+    }
+
+    public JsonNode setFileVisibility(String fileId, String visibility) {
+        ObjectNode body = JSON.createObjectNode().put("visibility", visibility);
+        return request("PATCH", API + "/files/" + segment(fileId) + "/visibility", jsonBody(body), "application/json");
+    }
+
+    public JsonNode createPlaybackGrant(String fileId, int expiresInSeconds) {
+        ObjectNode body = JSON.createObjectNode().put("expiresInSeconds", expiresInSeconds);
+        return request("POST", API + "/files/" + segment(fileId) + "/playback-grants", jsonBody(body), "application/json");
+    }
+
+    public JsonNode createMediaPackage(String entrypoint, List<Map<String, String>> files) {
+        ObjectNode body = JSON.createObjectNode().put("entrypoint", entrypoint);
+        body.set("files", JSON.valueToTree(files));
+        return request("POST", API + "/media/packages", jsonBody(body), "application/json");
+    }
+
+    public JsonNode setMediaPackageVisibility(String packageId, String visibility) {
+        ObjectNode body = JSON.createObjectNode().put("visibility", visibility);
+        return request("PATCH", API + "/media/packages/" + segment(packageId) + "/visibility", jsonBody(body), "application/json");
+    }
+
+    public JsonNode createMediaPackagePlaybackGrant(String packageId, int expiresInSeconds) {
+        ObjectNode body = JSON.createObjectNode().put("expiresInSeconds", expiresInSeconds);
+        return request("POST", API + "/media/packages/" + segment(packageId) + "/playback-grants", jsonBody(body), "application/json");
     }
 
     public JsonNode updateFile(String fileId, Path file) {
@@ -351,6 +382,7 @@ public final class VaultSensClient {
         private String folderId;
         private String filename;
         private String mimeType;
+        private String visibility = "public";
         private ProgressListener onProgress;
 
         public UploadOptions name(String value) { name = value; return this; }
@@ -360,6 +392,7 @@ public final class VaultSensClient {
         public UploadOptions folderId(String value) { folderId = value; return this; }
         public UploadOptions filename(String value) { filename = value; return this; }
         public UploadOptions mimeType(String value) { mimeType = value; return this; }
+        public UploadOptions visibility(String value) { visibility = value; return this; }
     }
 
     /** Progress of a chunked upload. */
@@ -397,6 +430,7 @@ public final class VaultSensClient {
             field("name", options.name);
             field("compression", options.compression);
             if (includeFolder) field("folderId", options.folderId);
+            if (includeFolder) field("visibility", options.visibility);
         }
 
         void field(String name, String value) {
