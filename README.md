@@ -4,20 +4,20 @@ Java 17+ client for VaultSens. It supports API key authentication, file uploads,
 
 ## Install
 
-Version `0.1.1` is available from Maven Central. Add it to a Maven project:
+Version `0.1.2` is available from Maven Central. Add it to a Maven project:
 
 ```xml
 <dependency>
   <groupId>io.github.lutheralien</groupId>
   <artifactId>vaultsens-sdk</artifactId>
-  <version>0.1.1</version>
+  <version>0.1.2</version>
 </dependency>
 ```
 
 For Gradle:
 
 ```gradle
-implementation 'io.github.lutheralien:vaultsens-sdk:0.1.1'
+implementation 'io.github.lutheralien:vaultsens-sdk:0.1.2'
 ```
 
 The only runtime dependency is Jackson Databind. The client uses the JDK HTTP client.
@@ -150,29 +150,21 @@ The tests use a local HTTP server. No VaultSens account is needed.
 
 ## Publish to Maven Central
 
-Version `0.1.0` was published under the verified `io.github.lutheralien` namespace. Future versions require a PGP signing key. You can upload a signed bundle in the Central Portal without a Portal token.
+The Java SDK uses a tag-triggered [GitHub Actions release workflow](.github/workflows/publish.yml). Add these repository Actions secrets before the next release:
 
-For future command-line releases, generate a Portal user token and configure it in your private `~/.m2/settings.xml` file (never commit it):
+- `CENTRAL_TOKEN_USERNAME` and `CENTRAL_TOKEN_PASSWORD`: the Maven Central Portal user token pair.
+- `GPG_PRIVATE_KEY`: the ASCII-armored export of the release signing key `AD9623D2D1946FB89E2D82B59FBCDE933CCAD8F6`.
+- `GPG_PASSPHRASE`: the passphrase for that signing key.
 
-```xml
-<settings>
-  <servers>
-    <server>
-      <id>central</id>
-      <username>PORTAL_TOKEN_USERNAME</username>
-      <password>PORTAL_TOKEN_PASSWORD</password>
-    </server>
-  </servers>
-</settings>
-```
+Keep these values out of the repository and terminal history. The matching public key is available on supported keyservers. After changing the version in `pom.xml`, push the source change, create a `v<version>` tag on that commit, and push the tag. The workflow checks that the tag matches the POM, runs tests, signs the JAR, sources, Javadoc, and POM, and waits for publication. Maven Central versions cannot be replaced.
 
-Import or create a GPG signing key, publish its public key to a key server, and make it available to `gpg`. Then run:
+For a local release, use private `~/.m2/settings.xml` credentials and an unlocked signing key, then run:
 
 ```bash
-mvn -P release clean deploy
+mvn -P release -Dgpg.keyname=AD9623D2D1946FB89E2D82B59FBCDE933CCAD8F6 clean deploy
 ```
 
-The `release` profile creates source and Javadoc JARs, signs the artifacts, uploads through Sonatype's Central Publishing plugin, and waits for publication. Bump the version before each release; Maven Central releases cannot be replaced. A local check without uploading or signing is:
+A local check without uploading or signing is:
 
 ```bash
 mvn -P release -Dgpg.skip=true clean verify
