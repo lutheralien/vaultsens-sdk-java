@@ -177,3 +177,6 @@ The `release` profile creates source and Javadoc JARs, signs the artifacts, uplo
 ```bash
 mvn -P release -Dgpg.skip=true clean verify
 ```
+# Private media
+
+Uploads are public by default. Use `new UploadOptions().visibility("private")` when calling `uploadFile` or `uploadFiles`, or the six-argument `startUpload` overload. Use `setFileVisibility(fileId, "private")` for an existing file, then `createPlaybackGrant(fileId, 900)` on a trusted server for a temporary browser URL. For HLS, upload every asset privately, call `createMediaPackage(entrypoint, files)`, then `createMediaPackagePlaybackGrant(packageId, 900)`. `setMediaPackageVisibility` and `deleteMediaPackage` manage the package lifecycle. Keep API credentials on the server.
