@@ -244,6 +244,10 @@ public final class VaultSensClient {
         return request("PATCH", API + "/media/packages/" + segment(packageId) + "/visibility", jsonBody(body), "application/json");
     }
 
+    public JsonNode deleteMediaPackage(String packageId) {
+        return request("DELETE", API + "/media/packages/" + segment(packageId), null, null);
+    }
+
     public JsonNode createMediaPackagePlaybackGrant(String packageId, int expiresInSeconds) {
         ObjectNode body = JSON.createObjectNode().put("expiresInSeconds", expiresInSeconds);
         return request("POST", API + "/media/packages/" + segment(packageId) + "/playback-grants", jsonBody(body), "application/json");
