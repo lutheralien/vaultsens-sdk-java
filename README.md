@@ -4,20 +4,20 @@ Java 17+ client for VaultSens. It supports API key authentication, file uploads,
 
 ## Install
 
-Version `0.1.2` is available from Maven Central. Add it to a Maven project:
+Version `0.1.3` is available from Maven Central. Add it to a Maven project:
 
 ```xml
 <dependency>
   <groupId>io.github.lutheralien</groupId>
   <artifactId>vaultsens-sdk</artifactId>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
 </dependency>
 ```
 
 For Gradle:
 
 ```gradle
-implementation 'io.github.lutheralien:vaultsens-sdk:0.1.2'
+implementation 'io.github.lutheralien:vaultsens-sdk:0.1.3'
 ```
 
 The only runtime dependency is Jackson Databind. The client uses the JDK HTTP client.
@@ -98,6 +98,10 @@ Each part is retried up to 3 times on network or server errors. If the upload fa
 on the server. For custom flows the low-level calls are available: `startUpload(filename, size, mimeType, folderId, compression)`,
 `uploadPart(uploadId, partNumber, bytes)`, `getUpload(uploadId)` (shows `receivedParts`),
 `completeUpload(uploadId)` and `abortUpload(uploadId)`.
+
+Very large files are joined and stored in the background: the API answers `202` to the complete call, and
+`completeUpload` (and `uploadFile`/`uploadLargeFile`) wait for the file, checking every 3 seconds, so you still
+get the file record back. Tune it with `completeUpload(uploadId, Duration pollInterval, Duration waitTimeout)`.
 
 ## Folders and metrics
 

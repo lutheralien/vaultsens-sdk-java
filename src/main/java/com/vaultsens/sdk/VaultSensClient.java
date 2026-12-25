@@ -158,9 +158,80 @@ public final class VaultSensClient {
         return request("GET", API + "/uploads/" + segment(uploadId), null, null);
     }
 
-    /** Join the parts and store the file. Safe to retry; returns the same file record as uploadFile. */
+    /**
+     * Join the parts and store the file. Safe to retry; returns the same file record as uploadFile.
+     * Large files are finished in the background: the API answers 202 and this method waits, checking the
+     * upload every 3 seconds (for up to 6 hours), until the file is ready.
+     */
     public JsonNode completeUpload(String uploadId) {
-        return request("POST", API + "/uploads/" + segment(uploadId) + "/complete", null, null, PART_TIMEOUT);
+        return completeUpload(uploadId, Duration.ofSeconds(3), Duration.ofHours(6));
+    }
+
+    /** {@link #completeUpload(String)} with a custom polling interval and maximum wait. */
+    public JsonNode completeUpload(String uploadId, Duration pollInterval, Duration waitTimeout) {
+        long deadline = System.nanoTime() + waitTimeout.toNanos();
+        int resumes = 0;
+        JsonNode done = callComplete(uploadId);
+        while (done == null) {
+            if (System.nanoTime() > deadline) {
+                throw new VaultSensException("Timed out waiting for the upload to finish", 408, (JsonNode) null);
+            }
+            try {
+                Thread.sleep(pollInterval.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new VaultSensException("Interrupted while waiting for the upload to finish", 0, e);
+            }
+            JsonNode session;
+            try {
+                session = getUpload(uploadId).path("data");
+            } catch (VaultSensException e) {
+                if (e.getStatus() == 0 || e.getStatus() == 408 || e.getStatus() >= 500) continue;
+                throw e;
+            }
+            String status = session.path("status").asText("");
+            JsonNode error = session.path("error");
+            int errorStatus = error.path("status").asInt(0);
+            if (status.equals("completed") && session.hasNonNull("file")) {
+                ObjectNode result = JSON.createObjectNode();
+                result.put("status", 200);
+                result.put("message", "File uploaded successfully");
+                result.set("data", session.get("file"));
+                return result;
+            }
+            if (status.equals("completed")) {
+                done = callComplete(uploadId); // older API: ask for the file again
+            } else if (status.equals("failed") || status.equals("aborted")) {
+                throw new VaultSensException(error.path("message").asText("Upload " + status),
+                        errorStatus != 0 ? errorStatus : 410, session);
+            } else if (status.equals("open")) {
+                // Completing was interrupted (e.g. a server restart) or parts are missing.
+                if (errorStatus == 400 || resumes >= 5) {
+                    throw new VaultSensException(error.path("message").asText("The upload could not be completed"),
+                            errorStatus != 0 ? errorStatus : 500, session);
+                }
+                resumes++;
+                done = callComplete(uploadId); // resumes where it stopped
+            }
+        }
+        return done;
+    }
+
+    /** The response with the file, or null while the server is still working on it (202 or a proxy timeout). */
+    private JsonNode callComplete(String uploadId) {
+        JsonNode result;
+        try {
+            result = request("POST", API + "/uploads/" + segment(uploadId) + "/complete", null, null, PART_TIMEOUT);
+        } catch (VaultSensException e) {
+            int s = e.getStatus();
+            if (s == 0 || s == 408 || s == 502 || s == 503 || s == 504 || s == 524) return null;
+            throw e;
+        }
+        JsonNode data = result.path("data");
+        if (data.isObject() && "completing".equals(data.path("status").asText()) && data.has("totalParts")) {
+            return null;
+        }
+        return result;
     }
 
     /** Cancel a chunked upload and delete its parts. */
